@@ -3799,6 +3799,8 @@ const ROOM = (() => {
    * 시계는 Firestore 서버 시각 기준으로 맞춤 (쓰기 직후 서버 시각을 읽어 차이를 잼) */
   const FB_VER = '10.12.2';
   let fs = null, unsub = [], countTimer = 0, lastRoom = null, mineDoc = null;
+  // 설정이 덜 된 경우를 알아보기 쉽게
+  const fsWhy = e => { const c = (e && e.code) || ''; return c === 'auth/admin-restricted-operation' || c === 'auth/operation-not-allowed' || c === 'auth/configuration-not-found' ? 'Firebase 콘솔에서 Authentication의 익명 로그인을 켜 주세요.' : c === 'permission-denied' ? 'Firestore 보안 규칙을 확인해 주세요.' : c === 'unavailable' ? '인터넷 연결을 확인해 주세요.' : '잠시 뒤 다시 시도해 주세요.' + (c ? ' (' + c + ')' : ''); };
   const fbConfig = () => (window.REVOLT_FIREBASE && window.REVOLT_FIREBASE.projectId) ? window.REVOLT_FIREBASE : null;
   async function fsInit() {
     if (fs) return fs;
@@ -3824,13 +3826,13 @@ const ROOM = (() => {
   }
   async function createFS() {
     try { await Promise.all([fsInit(), loadScript(LIBS.qr)]); }
-    catch (e) { $('qrBox').textContent = '서버에 연결하지 못했어요. Firebase 설정과 인터넷 연결을 확인해 주세요.'; return; }
+    catch (e) { $('qrBox').textContent = '서버에 연결하지 못했어요. ' + fsWhy(e); return; }
     if (R.role !== 'host') return;
     code = rnd(6, 'ABCDEFGHJKMNPQRSTUVWXYZ23456789');
     try {
       await fs.F.setDoc(roomRef(), { owner: fs.uid, phase: 'lobby', n: 0, race: null, ts: fs.F.serverTimestamp() });
       await fsSync(roomRef());
-    } catch (e) { $('qrBox').textContent = '방을 만들지 못했어요. Firestore 보안 규칙과 익명 로그인 설정을 확인해 주세요.'; return; }
+    } catch (e) { $('qrBox').textContent = '방을 만들지 못했어요. ' + fsWhy(e); return; }
     // 참가자 문서를 지켜봄: 새 참가자에게 차 번호 · 최종 닉네임을 정해 줌
     unsub.push(fs.F.onSnapshot(fs.F.collection(roomRef(), 'players'), snap => {
       for (const ch of snap.docChanges()) {
@@ -3866,7 +3868,7 @@ const ROOM = (() => {
     applyState({ phase: lastRoom.phase, roster: mine, n: lastRoom.n || 0, race: lastRoom.race });
   }
   async function bootPlayerFS() {
-    try { await fsInit(); } catch (e) { joinMsg('서버에 연결하지 못했어요. 새로고침해 주세요.'); return; }
+    try { await fsInit(); } catch (e) { joinMsg('서버에 연결하지 못했어요. ' + fsWhy(e)); return; }
     myId = fs.uid;
     let seenRoom = false;
     unsub.push(fs.F.onSnapshot(roomRef(), snap => {
