@@ -2595,7 +2595,7 @@ function tank() {                 // 탱크는 항상 원래 국방색 (색 변�
   const TYPES = [
     { name: 'F1', fn: f1, color: '#d8322a' },        { name: 'GT', fn: gt, color: '#f2f1ec' },
     { name: '스포츠카', fn: sports, color: '#f7cc1e' }, { name: '슈퍼카', fn: supercar, color: '#f27a1a' },
-    { name: '세단', fn: sedan, color: '#c3c8cf' },     { name: '캐딜락', fn: cadillac, color: '#7a1f2b' },
+    { name: '세단', fn: sedan, color: '#c3c8cf' },     { name: '클래식카', fn: cadillac, color: '#7a1f2b' },
     { name: '해치백', fn: hatchback, color: '#3fb5a3' }, { name: '지프', fn: jeep, color: '#5f7a3a' },
     { name: 'SUV', fn: suv, color: '#2c4a7a' },        { name: '스쿨버스', fn: bus, color: '#f5b81c' },
     { name: '경찰차', fn: police, color: '#f2f1ec' },   { name: '택시', fn: taxi, color: '#f5b81c' },
@@ -3807,12 +3807,23 @@ const ROOM = (() => {
   }
   const roomRef = () => fs.F.doc(fs.db, 'rooms', code);
   const playerRef = id => fs.F.doc(fs.db, 'rooms', code, 'players', id);
-  async function fsSync(ref) {                                           // 서버 시각과의 차이 (왕복이 짧은 표본을 씀)
-    const t0 = Date.now();
-    await fs.F.setDoc(ref, { seen: fs.F.serverTimestamp() }, { merge: true });
-    const t1 = Date.now(), snap = await fs.F.getDocFromServer(ref), ts = snap.get('seen');
-    if (ts && t1 - t0 < bestRtt) { bestRtt = t1 - t0; offset = ts.toMillis() - (t0 + t1) / 2; }
-    synced = true;
+  // 문서에 data 를 쓰면서 서버 시각을 함께 받아 내 시계와의 차이를 잼.
+  // (쓴 직후 읽으면 SDK가 아직 '보내는 중'인 값으로 덮어 보여 줄 수 있어서, 서버가 확정한 스냅샷을 기다림)
+  function fsSync(ref, data = {}, field = 'seen') {
+    return new Promise((res, rej) => {
+      const nonce = rnd(8, 'abcdefghijklmnopqrstuvwxyz0123456789'), t0 = Date.now();
+      let t1 = 0, done = false;
+      const fin = (ok, e) => { if (done) return; done = true; clearTimeout(to); un(); ok ? res() : rej(e || new Error('sync')); };
+      const to = setTimeout(() => fin(false), 10000);
+      const un = fs.F.onSnapshot(ref, { includeMetadataChanges: true }, snap => {
+        const v = snap.get(field);
+        if (snap.metadata.hasPendingWrites || !v || snap.get(field + 'N') !== nonce) return;   // 내 쓰기가 서버에서 확정된 스냅샷만
+        const tb = t1 || Date.now();
+        if (tb - t0 < bestRtt) { bestRtt = tb - t0; offset = v.toMillis() - (t0 + tb) / 2; }
+        synced = true; fin(true);
+      }, e => fin(false, e));
+      fs.F.setDoc(ref, Object.assign({}, data, { [field]: fs.F.serverTimestamp(), [field + 'N']: nonce }), { merge: true }).then(() => { t1 = Date.now(); }, e => fin(false, e));
+    });
   }
   function fsPublish(now) {
     clearTimeout(countTimer);
@@ -3857,7 +3868,7 @@ const ROOM = (() => {
         p.asked = name;
         if (d.k !== p.k || d.nm !== p.name) fs.F.updateDoc(ch.doc.ref, { k: p.k, nm: p.name }).catch(() => {});
       }
-      renderLobby(); fsPublish(false);
+      renderLobby();                                                    // 참가자 수는 방 문서에 알리지 않음 (알릴 때마다 모든 참가자가 읽음)
     }, () => setStatus('참가자 목록을 받지 못했어요. 보안 규칙을 확인해 주세요.')));
     const url = location.origin + location.pathname + '?room=' + code;
     const q = qrcode(0, 'M'); q.addData(url); q.make();
@@ -3876,11 +3887,17 @@ const ROOM = (() => {
       fs.F.deleteDoc(roomRef()).catch(() => {});
     }
   }
+  let syncing = false;
   function applyFS() {                                                   // 참가자: 방 문서 + 내 문서 → 화면
     if (!lastRoom) return;
-    const mine = mineDoc && mineDoc.k !== undefined ? [{ id: myId, name: mineDoc.nm || mineDoc.name, k: mineDoc.k }] : [];
-    applyState({ phase: lastRoom.phase, roster: mine, n: lastRoom.n || 0, race: lastRoom.race });
+    const joined = mineDoc && mineDoc.k !== undefined;
+    const inRace = lastRoom.phase === 'racing' && lastRoom.race && lastRoom.race.ids.includes(myId);
+    if ((joined || inRace) && !synced) return;                           // 입장한 사람은 시계를 맞춘 뒤에 (경기 시작 시각이 걸려 있음)
+    const mine = joined ? [{ id: myId, name: mineDoc.nm || mineDoc.name, k: mineDoc.k }] : [];
+    applyState({ phase: lastRoom.phase, roster: mine, n: null, race: lastRoom.race });
   }
+  // 읽기·쓰기를 아끼기 위해: 입장 전에는 서버에 아무것도 쓰지 않고, 시계는 입장할 때 쓰는 문서로 맞춤.
+  // 이미 입장한 사람이 새로고침한 경우에만 따로 한 번 맞춤.
   async function bootPlayerFS() {
     try { await fsInit(); } catch (e) { joinMsg('서버에 연결하지 못했어요. ' + fsWhy(e)); return; }
     myId = fs.uid;
@@ -3888,14 +3905,20 @@ const ROOM = (() => {
     unsub.push(fs.F.onSnapshot(roomRef(), snap => {
       if (!snap.exists()) {
         if (R.racing || !$('race').hidden) { R.racing = false; leaveRace(); }
-        showJoin(seenRoom ? '방이 닫혔어요. 새 QR 코드를 찍어 주세요.' : '방을 찾지 못했어요. 방장 화면의 QR 코드를 다시 찍어 주세요.'); $('joinBtn').disabled = true; lastRoom = null; return;
+        lastRoom = null;
+        showJoin(seenRoom ? '방이 닫혔어요. 새 QR 코드를 찍어 주세요.' : '방을 찾지 못했어요. 방장 화면의 QR 코드를 다시 찍어 주세요.'); return;
       }
       seenRoom = true; lastRoom = snap.data();
-      if (synced) applyFS();
+      applyFS();
     }, () => joinMsg('방 정보를 받지 못했어요. 새로고침해 주세요.')));
-    unsub.push(fs.F.onSnapshot(playerRef(myId), snap => { mineDoc = snap.exists() ? snap.data() : null; if (synced) applyFS(); }));
-    try { await fsSync(playerRef(myId)); } catch (e) { joinMsg('서버 시각을 맞추지 못했어요. 새로고침해 주세요.'); return; }
-    if (lastRoom) { $('joinBtn').disabled = false; joinMsg(''); applyFS(); }
+    unsub.push(fs.F.onSnapshot(playerRef(myId), snap => {
+      mineDoc = snap.exists() ? snap.data() : null;
+      if (mineDoc && mineDoc.k !== undefined && !synced && !syncing) {     // 새로고침한 참가자
+        syncing = true;
+        fsSync(playerRef(myId)).catch(() => joinMsg('서버 시각을 맞추지 못했어요. 새로고침해 주세요.')).finally(() => { syncing = false; applyFS(); });
+      }
+      applyFS();
+    }));
   }
 
   /* ---------- 공통: 경기 시작 ---------- */
@@ -3971,13 +3994,13 @@ const ROOM = (() => {
     showPick(0);
   }
   const joinMsg = t => { $('joinMsg').textContent = t; };
-  function showJoin(msg) { showScreen('join'); joinMsg(msg || ''); $('joinBtn').disabled = !synced; }
+  function showJoin(msg) { showScreen('join'); joinMsg(msg || ''); $('joinBtn').disabled = fs ? !lastRoom : !synced; }
   function showWait(mine, st, msg) {
     showScreen('wait');
     $('myNick').textContent = mine.name;
     $('myCarName').textContent = CAR.spec(mine.k).type;
     const url = carIconURL(mine.k); if ($('myCarImg').dataset.k !== String(mine.k)) { $('myCarImg').src = url; $('myCarImg').dataset.k = mine.k; }
-    $('waitInfo').textContent = '참가자 ' + (st.n ?? st.roster.length) + '명 · 방장이 시작하면 내 차 시점으로 경기가 시작돼요';
+    $('waitInfo').textContent = (st.n === null ? '' : '참가자 ' + (st.n ?? st.roster.length) + '명 · ') + '방장이 시작하면 내 차 시점으로 경기가 시작돼요';
     $('waitMsg').textContent = msg || '';
   }
   function applyState(st) {
@@ -4025,7 +4048,10 @@ const ROOM = (() => {
     try { localStorage.setItem('rv-nick', name); } catch (e) {}
     joinTries = 1; editing = false; joinMsg('입장하는 중…');
     if (fs) {
-      fs.F.setDoc(playerRef(myId), { name, type: myType, ts: fs.F.serverTimestamp() }, { merge: true }).catch(() => { joinTries = 0; joinMsg('입장하지 못했어요. 다시 눌러 주세요.'); });
+      syncing = true;                                                    // 닉네임 · 차종을 쓰면서 그 쓰기의 서버 시각으로 시계도 맞춤
+      fsSync(playerRef(myId), { name, type: myType }, 'ts')
+        .catch(() => { joinTries = 0; joinMsg('입장하지 못했어요. 다시 눌러 주세요.'); })
+        .finally(() => { syncing = false; applyFS(); });
       return;
     }
     const go = () => {
@@ -4065,7 +4091,7 @@ const ROOM = (() => {
   }
   $('lbStart').onclick = start;
   $('lbClose').onclick = () => { if (!roster.length || confirm('홈으로 가면 방이 닫혀요. 참가자 ' + roster.length + '명이 방에서 나가게 돼요. 계속할까요?')) close(); };
-  return Object.assign(R, { create, boot, backToLobby, onResult, close, get mode() { return fbConfig() ? 'firestore' : 'relay'; } });
+  return Object.assign(R, { create, boot, backToLobby, onResult, close, get mode() { return fbConfig() ? 'firestore' : 'relay'; }, syncInfo: () => ({ offset, rtt: bestRtt, synced }) });
 })();
 
 /* =========================================================
