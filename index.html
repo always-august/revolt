@@ -100,11 +100,20 @@
   body.player #app { width:100vw; height:100vh; height:100dvh; font-size:clamp(13px, 4.1vmin, 22px); }
   #join, #wait { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1.2em; padding:1.6em; text-align:center; }
   #join img.logo, #wait img.logo { height:5.2em; max-width:86%; object-fit:contain; }
+  #join img.logo { height:3.6em; }
   #join h2, #wait h2 { margin:0; font-size:1.35em; }
   #join p, #wait p { margin:0; color:#aeb2ba; font-size:.92em; line-height:1.5; }
   .pl-form { display:flex; flex-direction:column; gap:.7em; width:min(22em, 100%); }
   #nick { width:100%; text-align:center; font:inherit; font-size:1.25em; font-weight:700; padding:.65em .8em; border-radius:.7em; border:1px solid rgba(255,255,255,.2); background:rgba(255,255,255,.08); color:#fff; outline:none; }
   #nick:focus { border-color:var(--accent); }
+  .pick { display:flex; align-items:center; gap:.4em; }
+  .pick-car { flex:1; min-width:0; display:flex; flex-direction:column; align-items:center; gap:.15em; padding:.5em .3em .7em; border-radius:1em;
+              background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.12); touch-action:pan-y; user-select:none; }
+  .pick-car img { width:88%; aspect-ratio:1.5; object-fit:contain; pointer-events:none; filter:drop-shadow(0 .5em .8em rgba(0,0,0,.45)); }
+  .pick-car b { font-size:1.2em; } .pick-car small { color:#8d929b; font-size:.78em; }
+  .pick-arrow { flex:none; width:2.3em; height:3.4em; border-radius:.8em; border:1px solid rgba(255,255,255,.16); background:rgba(255,255,255,.07); color:#fff; font-size:1.3em; line-height:1; }
+  .pick-arrow:active { background:rgba(255,255,255,.18); }
+  .pl-form p { font-size:.8em; }
   #joinMsg, #waitMsg { min-height:1.4em; color:#ffd43b; font-size:.88em; }
   .mycar { width:min(22em, 100%); display:flex; flex-direction:column; align-items:center; gap:.3em; }
   .mycar img { width:74%; aspect-ratio:1.5; object-fit:contain; filter:drop-shadow(0 .6em 1em rgba(0,0,0,.45)); }
@@ -324,9 +333,14 @@
 
 <div id="join" class="screen dark" hidden>
   <img class="logo" src="assets/revolt-logo.png" alt="REVOLT RANDOM RACE">
-  <h2>닉네임을 정해 주세요</h2>
   <form class="pl-form" id="joinForm">
-    <input id="nick" type="text" maxlength="10" placeholder="닉네임 (최대 10자)" autocomplete="off" enterkeyhint="go">
+    <input id="nick" type="text" maxlength="10" placeholder="닉네임 (최대 10자)" autocomplete="off" enterkeyhint="done">
+    <div class="pick">
+      <button type="button" id="pickPrev" class="pick-arrow" aria-label="이전 차">‹</button>
+      <div class="pick-car" id="pickCar"><img id="pickImg" alt=""><b id="pickName"></b><small id="pickIdx"></small></div>
+      <button type="button" id="pickNext" class="pick-arrow" aria-label="다음 차">›</button>
+    </div>
+    <p>좌우로 넘겨 차를 고르세요 · 색은 무작위로 정해져요</p>
     <button class="cta" id="joinBtn" type="submit">입장하기</button>
   </form>
   <div id="joinMsg"></div>
@@ -342,7 +356,7 @@
   </div>
   <p id="waitInfo"></p>
   <div id="waitMsg"></div>
-  <button class="dk-btn" type="button" id="reNick">닉네임 바꾸기</button>
+  <button class="dk-btn" type="button" id="reNick">닉네임 · 차 바꾸기</button>
 </div>
 
 <div id="setup" class="screen modal" hidden>

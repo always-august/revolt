@@ -3734,6 +3734,16 @@ const ROOM = (() => {
     if (fs) return fsPublish(true);
     send('host', { v: 1, phase, ts: Date.now(), roster, race: phase === 'racing' ? cur : null }, { qos: 1, retain: true });
   }
+  // 차 번호(k) 배정: 차종은 참가자가 고른 것, 색은 무작위. 같은 차종·색 조합이 남아 있으면 겹치지 않게
+  const NT = () => CAR.TYPES.length;
+  const okType = t => Number.isInteger(t) && t >= 0 && t < NT();
+  function takeSlot(type) {
+    if (!okType(type)) return slots.length ? slots.pop() : (Math.random() * MAX_N) | 0;
+    const at = slots.findIndex(k => k % NT() === type);
+    return at >= 0 ? slots.splice(at, 1)[0] : type + NT() * ((Math.random() * 13) | 0);   // 그 차종이 다 나갔으면 색이 겹쳐도 허용
+  }
+  function freeSlot(k) { if (k < MAX_N && !slots.includes(k) && !roster.some(p => p.k === k)) slots.push(k); }
+  function setCar(p, type) { if (okType(type) && p.k % NT() !== type) { const old = p.k; p.k = takeSlot(type); freeSlot(old); } }
   function uniqueName(name, id) {
     let n = name, k = 2;
     while (roster.some(p => p.id !== id && p.name === n)) n = name.slice(0, 8) + k++;
@@ -3746,9 +3756,9 @@ const ROOM = (() => {
     const at = roster.findIndex(p => p.id === m.id);
     if (kind === 'join') {
       const name = cleanName(m.name); if (!name) return;
-      if (at >= 0) roster[at].name = uniqueName(name, m.id);
-      else if (roster.length < MAX_N && slots.length) roster.push({ id: m.id, name: uniqueName(name, m.id), k: slots.pop() });
-    } else if (kind === 'leave' && at >= 0 && phase === 'lobby') { slots.push(roster[at].k); roster.splice(at, 1); }
+      if (at >= 0) { roster[at].name = uniqueName(name, m.id); setCar(roster[at], m.type); }
+      else if (roster.length < MAX_N) roster.push({ id: m.id, name: uniqueName(name, m.id), k: takeSlot(m.type) });
+    } else if (kind === 'leave' && at >= 0 && phase === 'lobby') { const k = roster[at].k; roster.splice(at, 1); freeSlot(k); }
     else return;
     publishState(); renderLobby();
   }
@@ -3772,7 +3782,7 @@ const ROOM = (() => {
   function kick(id) {
     const at = roster.findIndex(p => p.id === id); if (at < 0) return;
     if (fs) { fs.F.deleteDoc(playerRef(id)).catch(() => {}); return; }   // 문서를 지우면 목록 갱신은 위 감시에서 처리
-    slots.push(roster[at].k); roster.splice(at, 1); publishState(); renderLobby();
+    { const k = roster[at].k; roster.splice(at, 1); freeSlot(k); } publishState(); renderLobby();
   }
   function start() {
     if (roster.length < 2) return;
@@ -3854,15 +3864,17 @@ const ROOM = (() => {
     unsub.push(fs.F.onSnapshot(fs.F.collection(roomRef(), 'players'), snap => {
       for (const ch of snap.docChanges()) {
         const id = ch.doc.id, d = ch.doc.data(), at = roster.findIndex(p => p.id === id);
-        if (ch.type === 'removed') { if (at >= 0) { slots.push(roster[at].k); roster.splice(at, 1); } continue; }
+        if (ch.type === 'removed') { if (at >= 0) { const k = roster[at].k; roster.splice(at, 1); freeSlot(k); } continue; }
         const name = cleanName(d.name); if (!name) continue;
         let p = roster[at];
         if (!p) {
-          if (roster.length >= MAX_N || !slots.length) continue;
-          const keep = Number.isInteger(d.k) ? slots.indexOf(d.k) : -1;       // 이미 정해 준 차 번호 · 닉네임은 그대로 (새로고침 복원)
-          p = { id, name: uniqueName(cleanName(d.nm) || name, id), k: keep >= 0 ? slots.splice(keep, 1)[0] : slots.pop() }; roster.push(p);
+          if (roster.length >= MAX_N) continue;
+          // 이미 정해 준 차 번호 · 닉네임은 그대로 (새로고침 복원). 단, 고른 차종과 다르면 새로 정함
+          const had = Number.isInteger(d.k) && d.k >= 0 && (!okType(d.type) || d.k % NT() === d.type);
+          if (had) { const i2 = slots.indexOf(d.k); if (i2 >= 0) slots.splice(i2, 1); }
+          p = { id, name: uniqueName(cleanName(d.nm) || name, id), k: had ? d.k : takeSlot(d.type) }; roster.push(p);
         }
-        else if (cleanName(d.name) !== p.asked) p.name = uniqueName(name, id);
+        else { if (cleanName(d.name) !== p.asked) p.name = uniqueName(name, id); setCar(p, d.type); }
         p.asked = name;
         if (d.k !== p.k || d.nm !== p.name) fs.F.updateDoc(ch.doc.ref, { k: p.k, nm: p.name }).catch(() => {});
       }
@@ -3939,12 +3951,12 @@ const ROOM = (() => {
 
   /* ---------- 참가자 ---------- */
   const iconCache = {};
-  function carIconURL(k) {                                               // 내 차 그림 (한 번 그려서 PNG로)
+  let iconR = null;                                                     // 차 그림용 렌더러 하나를 계속 씀
+  function carIconURL(k) {                                               // 차 그림 (한 번 그려서 PNG로)
     if (iconCache[k] !== undefined) return iconCache[k];
     try {
       const sp = CAR.spec(k), W = 420, H = 280;
-      const r = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
-      r.setPixelRatio(1); r.setSize(W, H, false);
+      if (!iconR) { iconR = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true }); iconR.setPixelRatio(1); iconR.setSize(W, H, false); }
       const sc = new THREE.Scene(), g = new THREE.Group(), m = carMesh(sp.ti, sp.color);
       if (m.material.map) { m.material.map.colorSpace = THREE.SRGBColorSpace; m.material.map.needsUpdate = true; }
       sc.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, Math.PI));
@@ -3954,11 +3966,30 @@ const ROOM = (() => {
       const cam = new THREE.PerspectiveCamera(28, W / H, 0.1, 60);
       cam.position.copy(sph.center).addScaledVector(new THREE.Vector3(0.6, 0.42, 1).normalize(), sph.radius / Math.sin(THREE.MathUtils.degToRad(14)) * 0.74);
       cam.lookAt(sph.center);
-      r.render(sc, cam);
-      const url = r.domElement.toDataURL('image/png');
-      r.dispose(); r.forceContextLoss();
+      iconR.render(sc, cam);
+      const url = iconR.domElement.toDataURL('image/png');
+      m.material.dispose();
       return (iconCache[k] = url);
     } catch (e) { return (iconCache[k] = ''); }
+  }
+  // 차 고르기: 한 대씩 보여 주고 좌우로 넘김 (색은 입장할 때 무작위)
+  let myType = 0;
+  function showPick(d = 0) {
+    const n = CAR.TYPES.length;
+    myType = ((myType + d) % n + n) % n;
+    $('pickImg').src = carIconURL(myType);                               // k = 차종 번호 → 그 차종의 기본 색
+    $('pickName').textContent = CAR.TYPES[myType].name;
+    $('pickIdx').textContent = (myType + 1) + ' / ' + n;
+    try { localStorage.setItem('rv-type', myType); } catch (e) {}
+  }
+  function initPick() {
+    try { const t = parseInt(localStorage.getItem('rv-type')); myType = Number.isInteger(t) && t >= 0 && t < CAR.TYPES.length ? t : (Math.random() * CAR.TYPES.length) | 0; } catch (e) {}
+    $('pickPrev').onclick = () => showPick(-1); $('pickNext').onclick = () => showPick(1);
+    let x0 = null;
+    const box = $('pickCar');
+    box.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; }, { passive: true });
+    box.addEventListener('touchend', e => { if (x0 === null) return; const dx = e.changedTouches[0].clientX - x0; x0 = null; if (Math.abs(dx) > 30) showPick(dx < 0 ? 1 : -1); }, { passive: true });
+    showPick(0);
   }
   const joinMsg = t => { $('joinMsg').textContent = t; };
   function showJoin(msg) { showScreen('join'); joinMsg(msg || ''); $('joinBtn').disabled = !synced; }
@@ -4015,11 +4046,11 @@ const ROOM = (() => {
     try { localStorage.setItem('rv-nick', name); } catch (e) {}
     joinTries = 1; editing = false; joinMsg('입장하는 중…');
     if (fs) {
-      fs.F.setDoc(playerRef(myId), { name, ts: fs.F.serverTimestamp() }, { merge: true }).catch(() => { joinTries = 0; joinMsg('입장하지 못했어요. 다시 눌러 주세요.'); });
+      fs.F.setDoc(playerRef(myId), { name, type: myType, ts: fs.F.serverTimestamp() }, { merge: true }).catch(() => { joinTries = 0; joinMsg('입장하지 못했어요. 다시 눌러 주세요.'); });
       return;
     }
     const go = () => {
-      send('join', { id: myId, name });
+      send('join', { id: myId, name, type: myType });
       clearTimeout(joinTimer);
       joinTimer = setTimeout(() => { if (joinTries && joinTries < 5) { joinTries++; go(); } else if (joinTries) { joinTries = 0; joinMsg('입장하지 못했어요. 다시 눌러 주세요.'); } }, 2500);
     };
@@ -4031,7 +4062,7 @@ const ROOM = (() => {
     try { myId = sessionStorage.getItem('rv-id-' + code) || ''; } catch (e) {}
     if (!/^[a-z0-9]{12}$/.test(myId)) { myId = rnd(12, 'abcdefghijklmnopqrstuvwxyz0123456789'); try { sessionStorage.setItem('rv-id-' + code, myId); } catch (e) {} }
     try { $('nick').value = localStorage.getItem('rv-nick') || ''; } catch (e) {}
-    $('joinForm').onsubmit = submitJoin;
+    $('joinForm').onsubmit = submitJoin; initPick();
     $('reNick').onclick = () => { editing = true; showJoin(''); $('nick').focus(); };
     showJoin('방에 연결하는 중…'); $('joinBtn').disabled = true;
     if (fbConfig()) return bootPlayerFS();
