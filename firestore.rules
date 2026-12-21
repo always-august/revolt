@@ -1,0 +1,21 @@
+rules_version = '2';
+// 리볼트 참가자 모드용 Firestore 보안 규칙 (Firebase 콘솔 → Firestore Database → 규칙 탭에 붙여 넣기)
+// - 방(rooms/{room})은 만든 사람(owner)만 고치거나 지울 수 있음
+// - 참가자 문서(players/{uid})는 본인과 방장만 읽고 쓸 수 있음
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /rooms/{room} {
+      allow get: if request.auth != null;
+      allow create: if request.auth != null && request.resource.data.owner == request.auth.uid;
+      allow update, delete: if request.auth != null && resource.data.owner == request.auth.uid
+                            && (request.method == 'delete' || request.resource.data.owner == resource.data.owner);
+
+      function isOwner() {
+        return get(/databases/$(database)/documents/rooms/$(room)).data.owner == request.auth.uid;
+      }
+      match /players/{uid} {
+        allow read, write: if request.auth != null && (request.auth.uid == uid || isOwner());
+      }
+    }
+  }
+}

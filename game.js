@@ -3705,6 +3705,7 @@ const ROOM = (() => {
     for (let i = slots.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [slots[i], slots[j]] = [slots[j], slots[i]]; }   // 차(차종·색)는 무작위로 겹치지 않게
     $('qrBox').textContent = '방을 만드는 중…'; $('lbCode').textContent = ''; $('lbUrl').textContent = '';
     showScreen('lobby'); setStep('lobby', 1); renderLobby(); setStatus('');
+    if (fbConfig()) return createFS();                                   // Firestore 설정이 있으면 그쪽으로
     try { await Promise.all([loadScript(LIBS.mqtt), loadScript(LIBS.qr)]); }
     catch (e) { $('qrBox').textContent = '필요한 파일을 불러오지 못했어요. 인터넷 연결을 확인해 주세요.'; return; }
     code = rnd(6, 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'); base = TOPIC + code + '/';
@@ -3724,6 +3725,7 @@ const ROOM = (() => {
     if (/^(localhost|127\.|\[::1\])/.test(location.hostname)) setStatus('지금 주소(localhost)는 이 컴퓨터에서만 열려요. 폰으로 들어오려면 공개 주소나 같은 와이파이의 IP 주소로 열어 주세요.');
   }
   function publishState() {
+    if (fs) return fsPublish(true);
     send('host', { v: 1, phase, ts: Date.now(), roster, race: phase === 'racing' ? cur : null }, { qos: 1, retain: true });
   }
   function uniqueName(name, id) {
@@ -3757,19 +3759,20 @@ const ROOM = (() => {
       li.onclick = () => { if (confirm(p.name + ' 님을 내보낼까요?')) kick(p.id); };
       ul.append(li);
     }
-    const ok = n >= 2 && client && client.connected;
+    const ok = n >= 2 && (fs ? !!code : client && client.connected);
     $('lbStart').disabled = !ok;
     $('lbStart').textContent = n >= 2 ? '레이스 시작 (' + n + '명)' : '2명부터 시작할 수 있어요';
   }
   function kick(id) {
     const at = roster.findIndex(p => p.id === id); if (at < 0) return;
+    if (fs) { fs.F.deleteDoc(playerRef(id)).catch(() => {}); return; }   // 문서를 지우면 목록 갱신은 위 감시에서 처리
     slots.push(roster[at].k); roster.splice(at, 1); publishState(); renderLobby();
   }
   function start() {
     if (roster.length < 2) return;
     cur = { ids: roster.map(p => p.id), names: roster.map(p => p.name), cars: roster.map(p => p.k), winN: Math.min(3, roster.length - 1),
             map: 'city', tod: $('lbTod').value, len: $('lbLen').value, mode: $('lbMode').value, items: clamp(parseInt($('lbItems').value) || 0, 0, 60),
-            seed: (Math.random() * 0xFFFFFFFF) >>> 0, startAt: Date.now() + 4500 };
+            seed: (Math.random() * 0xFFFFFFFF) >>> 0, startAt: R.now() + 4500 };
     phase = 'racing'; publishState(); startRace(cur);
   }
   function backToLobby() {
@@ -3779,14 +3782,104 @@ const ROOM = (() => {
     showScreen('lobby'); renderLobby();
   }
   function close() {
+    if (fs) closeFS();
     if (client) {
       send('host', { v: 1, phase: 'closed' }, { qos: 1, retain: false });
       client.publish(base + 'host', '', { qos: 1, retain: true });        // 서버에 남겨 둔 방 상태 지움
       const c = client; client = null; setTimeout(() => c.end(), 300);
     }
-    R.role = null; R.racing = false; phase = 'idle'; roster = [];
+    R.role = null; R.racing = false; phase = 'idle'; roster = []; code = ''; offset = 0; bestRtt = Infinity; synced = false;
     document.body.classList.remove('room');
     showScreen('home');
+  }
+
+  /* ---------- Firestore 방식 (firebase-config.js 에 설정이 있으면 이쪽을 씀) ----------
+   * rooms/{방코드}            : owner(방장 uid) · phase · n(참가자 수) · race(경기 정보) — 방장만 씀
+   * rooms/{방코드}/players/{uid}: name(참가자가 씀) · nm · k(방장이 정해 줌: 최종 닉네임 · 차 번호)
+   * 시계는 Firestore 서버 시각 기준으로 맞춤 (쓰기 직후 서버 시각을 읽어 차이를 잼) */
+  const FB_VER = '10.12.2';
+  let fs = null, unsub = [], countTimer = 0, lastRoom = null, mineDoc = null;
+  const fbConfig = () => (window.REVOLT_FIREBASE && window.REVOLT_FIREBASE.projectId) ? window.REVOLT_FIREBASE : null;
+  async function fsInit() {
+    if (fs) return fs;
+    const b = 'https://www.gstatic.com/firebasejs/' + FB_VER + '/';
+    const [A, U, F] = await Promise.all([import(b + 'firebase-app.js'), import(b + 'firebase-auth.js'), import(b + 'firebase-firestore.js')]);
+    const app = A.initializeApp(fbConfig());
+    const cred = await U.signInAnonymously(U.getAuth(app));              // 익명 로그인: 방장 · 참가자를 uid로 구분
+    return (fs = { F, db: F.getFirestore(app), uid: cred.user.uid });
+  }
+  const roomRef = () => fs.F.doc(fs.db, 'rooms', code);
+  const playerRef = id => fs.F.doc(fs.db, 'rooms', code, 'players', id);
+  async function fsSync(ref) {                                           // 서버 시각과의 차이 (왕복이 짧은 표본을 씀)
+    const t0 = Date.now();
+    await fs.F.setDoc(ref, { seen: fs.F.serverTimestamp() }, { merge: true });
+    const t1 = Date.now(), snap = await fs.F.getDocFromServer(ref), ts = snap.get('seen');
+    if (ts && t1 - t0 < bestRtt) { bestRtt = t1 - t0; offset = ts.toMillis() - (t0 + t1) / 2; }
+    synced = true;
+  }
+  function fsPublish(now) {
+    clearTimeout(countTimer);
+    const go = () => fs.F.setDoc(roomRef(), { owner: fs.uid, phase, n: roster.length, race: phase === 'racing' ? cur : null, ts: fs.F.serverTimestamp() }, { merge: true }).catch(() => setStatus('서버에 저장하지 못했어요. 연결을 확인해 주세요.'));
+    if (now) go(); else countTimer = setTimeout(go, 2000);               // 참가자 수만 바뀐 건 2초에 한 번 모아서
+  }
+  async function createFS() {
+    try { await Promise.all([fsInit(), loadScript(LIBS.qr)]); }
+    catch (e) { $('qrBox').textContent = '서버에 연결하지 못했어요. Firebase 설정과 인터넷 연결을 확인해 주세요.'; return; }
+    if (R.role !== 'host') return;
+    code = rnd(6, 'ABCDEFGHJKMNPQRSTUVWXYZ23456789');
+    try {
+      await fs.F.setDoc(roomRef(), { owner: fs.uid, phase: 'lobby', n: 0, race: null, ts: fs.F.serverTimestamp() });
+      await fsSync(roomRef());
+    } catch (e) { $('qrBox').textContent = '방을 만들지 못했어요. Firestore 보안 규칙과 익명 로그인 설정을 확인해 주세요.'; return; }
+    // 참가자 문서를 지켜봄: 새 참가자에게 차 번호 · 최종 닉네임을 정해 줌
+    unsub.push(fs.F.onSnapshot(fs.F.collection(roomRef(), 'players'), snap => {
+      for (const ch of snap.docChanges()) {
+        const id = ch.doc.id, d = ch.doc.data(), at = roster.findIndex(p => p.id === id);
+        if (ch.type === 'removed') { if (at >= 0) { slots.push(roster[at].k); roster.splice(at, 1); } continue; }
+        const name = cleanName(d.name); if (!name) continue;
+        let p = roster[at];
+        if (!p) { if (roster.length >= MAX_N || !slots.length) continue; p = { id, name: uniqueName(name, id), k: slots.pop() }; roster.push(p); }
+        else if (cleanName(d.name) !== p.asked) p.name = uniqueName(name, id);
+        p.asked = name;
+        if (d.k !== p.k || d.nm !== p.name) fs.F.updateDoc(ch.doc.ref, { k: p.k, nm: p.name }).catch(() => {});
+      }
+      renderLobby(); fsPublish(false);
+    }, () => setStatus('참가자 목록을 받지 못했어요. 보안 규칙을 확인해 주세요.')));
+    const url = location.origin + location.pathname + '?room=' + code;
+    const q = qrcode(0, 'M'); q.addData(url); q.make();
+    $('qrBox').innerHTML = q.createSvgTag({ cellSize: 8, margin: 0, scalable: true });
+    $('lbCode').textContent = code; $('lbUrl').textContent = url;
+    if (/^(localhost|127\.|\[::1\])/.test(location.hostname)) setStatus('지금 주소(localhost)는 이 컴퓨터에서만 열려요. 폰으로 들어오려면 공개 주소로 열어 주세요.');
+    renderLobby();
+  }
+  function closeFS() {
+    clearTimeout(countTimer);
+    for (const u of unsub) u(); unsub = [];
+    if (R.role === 'host' && fs && code) {
+      for (const p of roster) fs.F.deleteDoc(playerRef(p.id)).catch(() => {});
+      fs.F.deleteDoc(roomRef()).catch(() => {});
+    }
+  }
+  function applyFS() {                                                   // 참가자: 방 문서 + 내 문서 → 화면
+    if (!lastRoom) return;
+    const mine = mineDoc && mineDoc.k !== undefined ? [{ id: myId, name: mineDoc.nm || mineDoc.name, k: mineDoc.k }] : [];
+    applyState({ phase: lastRoom.phase, roster: mine, n: lastRoom.n || 0, race: lastRoom.race });
+  }
+  async function bootPlayerFS() {
+    try { await fsInit(); } catch (e) { joinMsg('서버에 연결하지 못했어요. 새로고침해 주세요.'); return; }
+    myId = fs.uid;
+    let seenRoom = false;
+    unsub.push(fs.F.onSnapshot(roomRef(), snap => {
+      if (!snap.exists()) {
+        if (R.racing || !$('race').hidden) { R.racing = false; leaveRace(); }
+        showJoin(seenRoom ? '방이 닫혔어요. 새 QR 코드를 찍어 주세요.' : '방을 찾지 못했어요. 방장 화면의 QR 코드를 다시 찍어 주세요.'); $('joinBtn').disabled = true; lastRoom = null; return;
+      }
+      seenRoom = true; lastRoom = snap.data();
+      if (synced) applyFS();
+    }, () => joinMsg('방 정보를 받지 못했어요. 새로고침해 주세요.')));
+    unsub.push(fs.F.onSnapshot(playerRef(myId), snap => { mineDoc = snap.exists() ? snap.data() : null; if (synced) applyFS(); }));
+    try { await fsSync(playerRef(myId)); } catch (e) { joinMsg('서버 시각을 맞추지 못했어요. 새로고침해 주세요.'); return; }
+    if (lastRoom) { $('joinBtn').disabled = false; joinMsg(''); applyFS(); }
   }
 
   /* ---------- 공통: 경기 시작 ---------- */
@@ -3849,7 +3942,7 @@ const ROOM = (() => {
     $('myNick').textContent = mine.name;
     $('myCarName').textContent = CAR.spec(mine.k).type;
     const url = carIconURL(mine.k); if ($('myCarImg').dataset.k !== String(mine.k)) { $('myCarImg').src = url; $('myCarImg').dataset.k = mine.k; }
-    $('waitInfo').textContent = '참가자 ' + st.roster.length + '명 · 방장이 시작하면 내 차 시점으로 경기가 시작돼요';
+    $('waitInfo').textContent = '참가자 ' + (st.n ?? st.roster.length) + '명 · 방장이 시작하면 내 차 시점으로 경기가 시작돼요';
     $('waitMsg').textContent = msg || '';
   }
   function applyState(st) {
@@ -3896,6 +3989,10 @@ const ROOM = (() => {
     if (!name) { joinMsg('닉네임을 입력해 주세요.'); return; }
     try { localStorage.setItem('rv-nick', name); } catch (e) {}
     joinTries = 1; editing = false; joinMsg('입장하는 중…');
+    if (fs) {
+      fs.F.setDoc(playerRef(myId), { name, ts: fs.F.serverTimestamp() }, { merge: true }).catch(() => { joinTries = 0; joinMsg('입장하지 못했어요. 다시 눌러 주세요.'); });
+      return;
+    }
     const go = () => {
       send('join', { id: myId, name });
       clearTimeout(joinTimer);
@@ -3912,6 +4009,7 @@ const ROOM = (() => {
     $('joinForm').onsubmit = submitJoin;
     $('reNick').onclick = () => { editing = true; showJoin(''); $('nick').focus(); };
     showJoin('방에 연결하는 중…'); $('joinBtn').disabled = true;
+    if (fbConfig()) return bootPlayerFS();
     try { await loadScript(LIBS.mqtt); } catch (e) { joinMsg('필요한 파일을 불러오지 못했어요. 새로고침해 주세요.'); return; }
     client = mqtt.connect(BROKERS[bi], { clientId: 'rvp-' + myId + rnd(4, 'abcdefghijklmnopqrstuvwxyz'), connectTimeout: 8000, reconnectPeriod: 2500, keepalive: 30 });
     client.on('connect', () => {
@@ -3929,7 +4027,7 @@ const ROOM = (() => {
   }
   $('lbStart').onclick = start;
   $('lbClose').onclick = () => { if (!roster.length || confirm('홈으로 가면 방이 닫혀요. 참가자 ' + roster.length + '명이 방에서 나가게 돼요. 계속할까요?')) close(); };
-  return Object.assign(R, { create, boot, backToLobby, onResult, close });
+  return Object.assign(R, { create, boot, backToLobby, onResult, close, get mode() { return fbConfig() ? 'firestore' : 'relay'; } });
 })();
 
 /* =========================================================
