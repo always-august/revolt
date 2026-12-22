@@ -2639,7 +2639,6 @@ function makeRunner(name, i) {
   if (NYC.headGlow) { const hl = new THREE.Sprite(NYC.headGlow); hl.position.set(1.05, 0.45, 0); hl.scale.setScalar(1.25); hl.userData.noShadow = true; body.add(hl); }
   const label = document.createElement('div');
   label.className = 'lbl'; label.textContent = name;
-  label.style.borderLeftColor = sp.color;
   $('labels').append(label);
   return {
     name, idx: i, color: new THREE.Color(sp.color).getHex(), car: sp.type + ' ' + sp.color, root, body, mats: [mat], label,
@@ -2890,6 +2889,7 @@ const DUST = { trail: [0xcaa36e, 0xb98f5c, 0xdcb98a], track: [0xe3a48d, 0xd98c75
 const FLAME = [0xffd43b, 0xff922b, 0xfff3bf, 0xff6b1a], RAGE = [0xff6b6b, 0xe03131, 0xffa8a8], STARS = [0xfff3bf, 0xffd43b, 0xffffff];
 const CONFETTI = [0xff5a36, 0xffd43b, 0x4dabf7, 0x69db7c, 0xb197fc, 0xff8fab, 0xffffff];
 // 달리는 차 뒤 먼지·배기, 부스트 불꽃, 스핀 별, 아이템 획득, 결승 색종이
+const SMOKE = [0xd9dce0, 0xb9bec5, 0x9aa0a8];
 function emitRaceFx(rdt) {
   if (rdt <= 0) return;
   const mapKey = race.map in DUST ? race.map : 'trail', dust = DUST[mapKey], R = PFX.R;
@@ -2899,6 +2899,12 @@ function emitRaceFx(rdt) {
     const near = (P0.x - cam.x) ** 2 + (P0.z - cam.z) ** 2 < 75 * 75;
     if (r.state === 'down' && !r.fxDown) { r.fxDown = true; if (near) PFX.burst({ x: P0.x, y: P0.y + 0.8, z: P0.z }, 14, STARS, { sp0: 1, sp1: 3.5, up0: 2.5, up1: 5.5, size0: 0.1, size1: 0.2 }); }
     if (r.state !== 'down') r.fxDown = false;
+    if (r.state === 'down' && near && !r.finished && r.vis && r.vis.down0 && r.downT > r.vis.down0 * 0.35 && PFX.n < PFX.MAX - 250) {   // 도는 동안 타이어 연기
+      r.sAcc = (r.sAcc || 0) + rdt * 26;
+      while (r.sAcc >= 1) { r.sAcc -= 1;
+        PFX.add({ x: P0.x + R(-0.9, 0.9), y: P0.y + R(0.05, 0.2), z: P0.z + R(-0.9, 0.9), vx: R(-1.2, 1.2), vy: R(0.5, 1.4), vz: R(-1.2, 1.2),
+                  life: R(0.4, 0.8), size: R(0.16, 0.26), grav: -0.8, drag: 1.8, color: SMOKE[(Math.random() * SMOKE.length) | 0], grow: 1.8 }); }
+    }
     if (r.finished && !r.fxFin) {
       r.fxFin = true;
       const win = finishers.includes(r);
@@ -3193,6 +3199,7 @@ function teleport(r) {
   [r.lat, o.lat] = [o.lat, r.lat];
   [r.latTarget, o.latTarget] = [o.latTarget, r.latTarget];
   r.magnet = o.magnet = null;
+  r.vSnap = o.vSnap = true;                        // 표시용: 부드럽게 따라가지 않고 바로 이동
   toast('teleport', r.name + ' ⇄ ' + o.name + ' 자리 바꿈!');
 }
 
@@ -3372,25 +3379,65 @@ function computeSlow() {
 /* =========================================================
  *  렌더링
  * ========================================================= */
+// 차 움직임은 전부 '보이는 것'만 다룸: 시뮬레이션 값(d · lat · speed …)은 읽기만 하고 r.vis 에 따로 둠 → 같은 시드 = 같은 결과
+const wrapPi = a => a - Math.PI * 2 * Math.round(a / (Math.PI * 2));
+const SUSP_K = 90, SUSP_C = 11;                                       // 차체 스프링(살짝 출렁였다 멈춤)
 function syncVisuals(rdt) {
+  const dt = Math.min(rdt, 0.05);
+  const kLat = 1 - Math.exp(-9 * dt), kYaw = 1 - Math.exp(-10 * dt), kAcc = 1 - Math.exp(-dt / 0.15), kScale = 1 - Math.exp(-10 * dt);
   for (const r of runners) {
     frameAt(r.d, TF);
-    const bob = r.finished ? Math.abs(Math.sin(r.phase)) * 0.25 : (r.state === 'run' ? Math.abs(Math.sin(r.phase * 2)) * 0.03 : 0);
-    r.root.position.set(TF.p.x + TF.s.x * r.lat, TF.p.y + bob, TF.p.z + TF.s.z * r.lat);
-    r.root.rotation.y = Math.atan2(-TF.t.z, TF.t.x);
-    // 자동차: 달릴 땐 가속에 따라 앞이 살짝 들림, 맞거나 미끄러지면 제자리 스핀, 결승 후엔 통통 튐
-    if (r.finished) {
-      r.spin = 0; r.body.rotation.set(0, 0, 0);
-    } else if (r.state === 'down') {
-      r.spin += rdt * 11; r.body.rotation.set(Math.sin(r.spin * 2) * 0.1, r.spin, 0);
-    } else {
-      // 좌우로 움직일 때 차체가 살짝 기울어짐 (롤)
-      const lv = rdt > 0 ? (r.lat - (r.latPrev ?? r.lat)) / rdt : 0;
-      r.roll = (r.roll || 0) + (clamp(lv * 0.07, -0.16, 0.16) - (r.roll || 0)) * Math.min(1, 8 * rdt);
-      r.spin = 0; r.body.rotation.set(r.roll, 0, Math.min(0.06, r.ms * 0.004));
+    const head = Math.atan2(-TF.t.z, TF.t.x);
+    let v = r.vis;
+    if (!v || r.vSnap) {
+      v = r.vis = { lat: r.lat, d: r.d, H: head, ms: 0, yaw: 0, acc: 0, latAcc: 0, pitch: 0, pitchV: 0, roll: 0, rollV: 0,
+                    scale: v ? v.scale : 1, t: v ? v.t : Math.random() * 10, down0: 0, spinDir: 1, turns: 1 };
+      r.vSnap = false;
     }
-    r.latPrev = r.lat;
-    r.root.scale.setScalar(r.fxRage > 0 ? 1.3 : 1);
+    v.t += dt;
+    // 좌우 이동은 부드럽게 따라감(차선 변경이 S자로) · 앞뒤 위치는 시뮬레이션 그대로(순위가 눈에 보이는 것과 어긋나지 않게)
+    const latPrev = v.lat;
+    v.lat += (r.lat - v.lat) * kLat;
+    const dD = r.d - v.d, dLat = v.lat - latPrev;
+    const ms = r.finished ? (r.d < r.stopD ? 4 : 0) : r.ms;            // 지금 실제로 나아가는 속도
+    // 머리 방향: 트랙 방향 + 실제로 움직이는 쪽으로 살짝 꺾음 (옆으로 미끄러지듯 가지 않게)
+    let steerT = 0;
+    if (dt > 0 && r.state !== 'down' && (dD * dD + dLat * dLat) > (0.3 * dt) * (0.3 * dt)) {
+      const vx = TF.t.x * dD + TF.s.x * dLat, vz = TF.t.z * dD + TF.s.z * dLat, lim = r.finished ? 0.55 : 0.3;
+      steerT = clamp(wrapPi(Math.atan2(-vz, vx) - head), -lim, lim);
+    }
+    v.yaw += (steerT - v.yaw) * kYaw;
+    // 가감속 · 코너에서 받는 힘 (경기 시간 기준이라 배속 · 슬로모션에도 크기가 같음)
+    if (dt > 0) {
+      const simDt = ms > 0.5 && dD > 0 ? dD / ms : dt, H = head + v.yaw;
+      v.acc += (clamp((ms - v.ms) / Math.max(simDt, 1 / 240), -400, 400) - v.acc) * kAcc;
+      v.latAcc += (clamp(ms * wrapPi(H - v.H) / Math.max(simDt, 1 / 240), -200, 200) - v.latAcc) * kAcc;
+      v.H = H;
+      // 차체: 가속하면 앞이 들리고 브레이크면 숙임, 코너에선 바깥으로 기울어짐
+      const pitchT = clamp(v.acc * 0.004, -0.08, 0.08), rollT = clamp(v.latAcc * 0.004, -0.11, 0.11);
+      v.pitchV += ((pitchT - v.pitch) * SUSP_K - v.pitchV * SUSP_C) * dt; v.pitch += v.pitchV * dt;
+      v.rollV += ((rollT - v.roll) * SUSP_K - v.rollV * SUSP_C) * dt; v.roll += v.rollV * dt;
+    }
+    v.d = r.d; v.ms = ms;
+    // 위아래: 달릴 땐 노면 잔떨림, 서 있을 땐 엔진 떨림, 당첨 차는 결승 뒤 살짝 들썩임
+    let bob;
+    if (r.finished) bob = finishers.includes(r) ? Math.abs(Math.sin(r.phase)) * 0.07 : Math.sin(v.t * 38) * 0.003;
+    else if (r.state === 'run' && ms > 0.5) bob = Math.min(1, ms / 12) * (Math.sin(r.phase * 2.3) * 0.012 + Math.sin(r.phase * 5.1 + 1.7) * 0.007);
+    else bob = Math.sin(v.t * 38) * 0.004;
+    if (r.state === 'down' && !r.finished) {
+      // 맞거나 미끄러짐: 빠르게 돌다가 점점 느려지며 정면을 보고 멈춤 (끝날 때 방향이 튀지 않음)
+      if (!v.down0 || r.downT > v.down0) { if (!v.down0) v.spinDir = Math.random() < 0.5 ? -1 : 1; v.down0 = r.downT; v.turns = Math.max(1, Math.round(v.down0 * 1.1)); }
+      const p = clamp(1 - r.downT / v.down0, 0, 1), e = 1 - (1 - p) * (1 - p) * (1 - p), ang = v.spinDir * Math.PI * 2 * v.turns * e;
+      bob += Math.sin(Math.min(1, p * 4) * Math.PI) * 0.16;            // 맞는 순간 살짝 튐
+      r.body.rotation.set(v.roll + Math.sin(ang) * 0.1 * (1 - p), ang, v.pitch);
+    } else {
+      v.down0 = 0;
+      r.body.rotation.set(v.roll, v.yaw, v.pitch);
+    }
+    r.root.position.set(TF.p.x + TF.s.x * v.lat, TF.p.y + bob, TF.p.z + TF.s.z * v.lat);
+    r.root.rotation.y = head;
+    v.scale += ((r.fxRage > 0 ? 1.3 : 1) - v.scale) * kScale;          // 폭주: 순간적으로 커지지 않고 부풀어 오름
+    r.root.scale.setScalar(v.scale);
     const em = r.fxRage > 0 ? 0x880000 : r.fxBoost > 0 ? 0x775500 : (NYC.carEm || 0);
     for (const m of r.mats) m.emissive.setHex(em);
   }
@@ -3590,9 +3637,10 @@ function showResult() {
     const who = document.createElement('div'); who.className = 'who';
     const medal = document.createElement('div'); medal.className = 'medal'; medal.append(pxImg('medal:' + rank));
     const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = r ? r.name : '-';
-    who.append(medal, nm);
-    const stepEl = document.createElement('div'); stepEl.className = 'step'; stepEl.textContent = rank;
-    pl.append(who, stepEl); pod.append(pl);
+    const car = document.createElement('img'); car.className = 'car'; car.alt = '';
+    if (r) { const i = runners.indexOf(r); car.src = ROOM.carIcon(race.cars ? race.cars[i] : i); }   // 그 사람이 탄 차 (차종 · 색 그대로)
+    who.append(medal, car, nm);
+    pl.append(who); pod.append(pl);
   }
   const extra = finishers.slice(3).map(r => r.name);   // 당첨 인원이 3명보다 많으면 나머지도 표시
   $('moreWinners').textContent = extra.length ? '그 외 당첨: ' + extra.join(', ') : '';
@@ -4091,7 +4139,7 @@ const ROOM = (() => {
   }
   $('lbStart').onclick = start;
   $('lbClose').onclick = () => { if (!roster.length || confirm('홈으로 가면 방이 닫혀요. 참가자 ' + roster.length + '명이 방에서 나가게 돼요. 계속할까요?')) close(); };
-  return Object.assign(R, { create, boot, backToLobby, onResult, close, get mode() { return fbConfig() ? 'firestore' : 'relay'; }, syncInfo: () => ({ offset, rtt: bestRtt, synced }) });
+  return Object.assign(R, { create, boot, backToLobby, onResult, close, carIcon: carIconURL, get mode() { return fbConfig() ? 'firestore' : 'relay'; }, syncInfo: () => ({ offset, rtt: bestRtt, synced }) });
 })();
 
 /* =========================================================
