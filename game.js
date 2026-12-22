@@ -301,6 +301,8 @@ function pxCanvas(name, scale = 4) {
   return c;
 }
 function pxURL(name) { return pxCache[name] || (pxCache[name] = pxCanvas(name).toDataURL('image/png')); }
+// 아이콘은 한가할 때 미리 다 만들어 둠: 경기 중 알림에 처음 뜨는 순간 PNG 로 굽느라 멈칫하지 않게
+(window.requestIdleCallback || (f => setTimeout(f, 300)))(() => { for (const k of [...Object.keys(PX), ...Object.keys(PX_VARIANT)]) pxURL(k); });
 function pxImg(name, cls) {
   const i = document.createElement('img'); i.className = 'pxi' + (cls ? ' ' + cls : ''); i.alt = ''; i.src = pxURL(name);
   return i;
@@ -2315,10 +2317,10 @@ function mergeBoxes(list) {
 }
 
 /* =========================================================
- *  리볼트 자동차: Voxel Cars 14종 (박스 구성 그대로, 차체 색만 바꿔 씀)
+ *  리볼트 자동차: Voxel Cars 14종 + 택배 트럭 = 15종 (박스 구성 그대로, 차체 색만 바꿔 씀)
  *  - 차 한 대 = 정점 색 지오메트리 1개 (차종·색 조합마다 한 번만 만들어 공유) → 200대도 가벼움
- *  - 1~14번째 주자: 차종 14가지 원래 색 / 15번째부터: 같은 차종을 다른 색으로
- *    차종마다 색 20가지 → 탱크(국방색 고정, 중복 허용)를 뺀 13종은 200대까지 (차종, 색) 조합이 겹치지 않음
+ *  - 1~15번째 주자: 차종 15가지 원래 색 / 16번째부터: 같은 차종을 다른 색으로
+ *    차종마다 색 20가지 이상 → 탱크(국방색 고정, 중복 허용)를 뺀 14종은 200대까지 (차종, 색) 조합이 겹치지 않음
  *  - 모델 정면 = +x (러너 정면과 같음), 바닥 = y 0
  * ========================================================= */
 const CAR_SCALE = 1.1;
@@ -2572,6 +2574,34 @@ function fireTruck(C) {
   pair(TAIL, [0.4, 2, 2], [-28.1, 6.6, 8.6]);
   b('#f7cc1e', [3, 4, 4], [-6, 7, 10.6]);
 }
+// 택배 트럭: delivery_truck 모델(상자 32개)의 치수·위치·색을 그대로 옮김 (모델 1 = 여기 20칸).
+// 모델의 파란 부분(운전석 · 짐칸 띠)만 차체 색으로 바뀌고, 옆면 택배 상자 그림과 뒷문 선 · 손잡이는 얇은 상자로 얹음.
+function truck(C) {
+  const STRIPE = C === WHITE ? '#c3c8cf' : C;                      // 흰 트럭은 흰 짐칸에 띠가 묻히지 않게 은색 띠
+  wheels([17, -13], 8, 3.6, 3.6, { hub: '#8d9196' });
+  b(DARK, [50, 2, 14], [0, 4, 0]);                                 // 차대
+  b(C, [11, 12, 17], [19.5, 11, 0]);                               // 운전석
+  b(GLASS, [0.4, 5, 15], [25.1, 13.5, 0]);                         // 앞유리
+  b(GLASS, [6, 4.4, 17.3], [21, 13.4, 0]);                         // 옆유리
+  b(WHITE, [11, 0.6, 17], [19.5, 17.3, 0]);                        // 운전석 지붕
+  b(DARK, [0.4, 2, 8], [25.1, 7.8, 0]);                            // 그릴
+  pair(HEAD, [0.4, 1.6, 3], [25.1, 7.8, 6]);
+  b(DARK, [1.5, 2, 17.6], [25.6, 4.6, 0]);                         // 앞 범퍼
+  pair(DARK, [1, 2.4, 1], [23.5, 13, 9.4]);                        // 사이드미러
+  b(WHITE, [38, 15, 19], [-6, 13.5, 0]);                           // 짐칸
+  b(STRIPE, [38.2, 2, 19.2], [-6, 9, 0]);                          // 짐칸 띠
+  b('#d0d4d8', [38.2, 0.6, 19.2], [-6, 21.3, 0]);                  // 짐칸 지붕 테두리
+  [1, -1].forEach(s => {                                           // 옆면 택배 상자 그림
+    b('#c99a5b', [10, 8, 0.3], [-4, 15, s * 9.65]);
+    b('#8d5d2c', [10, 0.5, 0.1], [-4, 13.75, s * 9.8]);            // 상자 접힌 선
+    b('#ce9143', [1.5, 5, 0.16], [-4 + s * 0.25, 13.5, s * 9.8]);  // 테이프
+  });
+  b('#e2e4e7', [0.4, 14, 18], [-25.1, 13.5, 0]);                   // 뒷문
+  b('#6c6f73', [0.2, 14, 1], [-25.3, 13.5, 0.5]);                  // 문 사이 선
+  [-2, 3].forEach(z => b('#80858b', [0.2, 3, 2], [-25.3, 14, z])); // 손잡이
+  b(DARK, [1.2, 1.4, 15], [-25, 3.6, 0]);                          // 뒤 범퍼
+  pair(TAIL, [0.4, 1.6, 2], [-25.2, 5.6, 7.6]);
+}
 function tank() {                 // 탱크는 항상 원래 국방색 (색 변형 없음)
   const O = '#5f6e3a', OD = '#46542a';
   pair('#2b2b2e', [44, 8, 6], [0, 4.5, 11]);
@@ -2599,7 +2629,8 @@ function tank() {                 // 탱크는 항상 원래 국방색 (색 변�
     { name: '해치백', fn: hatchback, color: '#3fb5a3' }, { name: '지프', fn: jeep, color: '#5f7a3a' },
     { name: 'SUV', fn: suv, color: '#2c4a7a' },        { name: '스쿨버스', fn: bus, color: '#f5b81c' },
     { name: '경찰차', fn: police, color: '#f2f1ec' },   { name: '택시', fn: taxi, color: '#f5b81c' },
-    { name: '소방차', fn: fireTruck, color: '#d8322a' }, { name: '탱크', fn: tank, color: '#5f6e3a', fixed: true },
+    { name: '소방차', fn: fireTruck, color: '#d8322a' }, { name: '택배 트럭', fn: truck, color: '#3d8fe0' },
+    { name: '탱크', fn: tank, color: '#5f6e3a', fixed: true },
   ];
   // 차체 색 20가지 (서로 잘 구분되게)
   const PALETTE = ['#d8322a', '#f2f1ec', '#f7cc1e', '#f27a1a', '#c3c8cf', '#7a1f2b', '#3fb5a3', '#5f7a3a', '#2c4a7a', '#2f6fd1',
@@ -3054,6 +3085,7 @@ function beginRace(r, sd) {
   const lead = runners.reduce((a, b) => (b.d > a.d ? b : a));
   frameAt(lead.d - 14, TF); camPos.copy(TF.p).y += 7;
   frameAt(lead.d + 5, TF); camLook.copy(TF.p);
+  warmFx(); DYN.win.length = 0; DYN.pending = null; DYN.skip = 2;
   state = 'countdown'; countT = 3.2;
   updateHUD();
   cancelAnimationFrame(animId);
@@ -3070,10 +3102,38 @@ function disposeScene() {
   });
   for (const f of fxList) f.m.material.dispose();
   for (const p of projectiles) p.mark.material.dispose();
-  scene = null; runners = []; items = []; projectiles = []; fxList = [];
+  scene = null; runners = []; items = []; projectiles = []; fxList = []; warmGrp = null;
   sunLight = hemiLight = skyDome = sunSprite = cloudMesh = null;
   $('labels').innerHTML = '';
   state = 'idle';
+}
+// 프레임 유지: 프레임이 계속 밀리면 렌더 해상도를 한 단계씩 낮추고, 한동안 괜찮으면 다시 올려 봄.
+//  · 0.75초쯤(45프레임)의 중간값으로 판단 → 한두 번 튀는 프레임에는 반응하지 않음
+//  · 낮췄는데도 나아지지 않으면(화면 주사율 제한 · CPU 문제) 해상도 탓이 아니므로 원래대로 돌리고 그만둠
+//  · 올렸다가 곧바로 다시 밀리면 다음에 올려 보는 간격을 두 배로 늘림(오르내림 반복 방지)
+const DYN = { scale: 1, win: [], best: 0, pending: null, fail: 0, skip: 0, upAt: 0, lastUp: -1e9, hold: 8, locked: false };
+let basePr = 1;
+function dynSet(sc) { DYN.scale = sc; DYN.skip = 1; onResize(); }
+function dynRes(ms) {
+  if (DYN.locked || !renderer || state === 'idle' || document.hidden) return;
+  if (ms <= 0 || ms > 250) { DYN.win.length = 0; return; }             // 탭 전환 · 큰 멈춤은 재지 않음
+  DYN.win.push(ms);
+  if (DYN.win.length < 45) return;
+  const med = DYN.win.slice().sort((a, b) => a - b)[22], now = performance.now();
+  DYN.win.length = 0;
+  if (DYN.skip > 0) { DYN.skip--; return; }                            // 해상도를 바꾼 직후 · 경기 시작 직후 구간은 버림
+  if (!DYN.best || med < DYN.best) DYN.best = Math.max(6.9, med);
+  if (DYN.pending) {                                                   // 방금 낮춘 게 효과가 있었나
+    DYN.fail = DYN.pending / med < 1.08 ? DYN.fail + 1 : 0; DYN.pending = null;
+    if (DYN.fail >= 2) { DYN.locked = true; dynSet(1); return; }
+  }
+  const slow = med > 21 || med > DYN.best * 1.5;                       // 초당 48프레임 아래, 또는 잘 나오던 때보다 1.5배 넘게 느림
+  if (slow && DYN.scale > 0.56) {
+    if (now - DYN.lastUp < 5000) DYN.hold = Math.min(60, DYN.hold * 2);
+    DYN.pending = med; DYN.upAt = now + DYN.hold * 1000; dynSet(Math.max(0.55, DYN.scale * 0.85));
+  } else if (!slow && DYN.scale < 1 && now > DYN.upAt) {
+    DYN.lastUp = now; DYN.upAt = now + DYN.hold * 1000; dynSet(Math.min(1, DYN.scale / 0.85));
+  }
 }
 // 스테이지(16:9) 실제 크기에 렌더러를 맞춘다. 큰 화면에서는 픽셀 비율을 낮춰 GPU 부하를 일정하게 유지.
 let stageW = 1280, stageH = 720;
@@ -3081,7 +3141,8 @@ function onResize() {
   stageW = $('app').clientWidth || 1280; stageH = $('app').clientHeight || 720;
   if (!renderer) return;
   const budget = 1920 * 1080 * 1.3; // 렌더링 픽셀 상한
-  const pr = Math.max(0.75, Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(budget / (stageW * stageH))));
+  basePr = Math.max(0.75, Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(budget / (stageW * stageH))));
+  const pr = Math.max(0.5, basePr * DYN.scale);                       // 프레임이 밀리면 DYN.scale 만큼 낮춰 그림
   renderer.setPixelRatio(pr);
   renderer.setSize(stageW, stageH, false);
   if (composer) { composer.setPixelRatio(pr); composer.setSize(stageW, stageH); }
@@ -3250,6 +3311,18 @@ function makeProjectileMesh(type) {
     const knot = new THREE.Mesh(G.spark, G.waterMat); knot.position.y = 0.34; g.add(knot);
   }
   return g;
+}
+// 효과(투척물 · 착탄 원 · 폭발 · 번쩍)에 쓰는 셰이더를 카운트다운 때 미리 만들어 둠.
+// 전에는 효과가 처음 나올 때마다 새로 컴파일하고, 사라지면 버렸다가 또 만들어서 그때마다 0.1초쯤 멈췄음.
+// FX_KEEP 재질을 버리지 않고 들고 있으면 같은 셰이더를 계속 재사용함.
+let FX_KEEP = null, warmGrp = null, warmN = 0;
+function warmFx() {
+  if (!FX_KEEP) FX_KEEP = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.01, depthWrite: false });
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(G.ring, FX_KEEP), new THREE.Mesh(G.blast, FX_KEEP), makeProjectileMesh('bomb'), makeProjectileMesh('water'));
+  g.traverse(o => { o.frustumCulled = false; });
+  g.scale.setScalar(0.001); g.position.copy(camLook); g.position.y -= 3;      // 땅속에 점처럼 → 화면에는 안 보임
+  scene.add(g); warmGrp = g; warmN = 0;
 }
 // 착탄 연출 (화면 전용 · 실제 시간 기준)
 function spawnBlast(p) {
@@ -3577,6 +3650,7 @@ function updateHUD() {
 
 function loop(t) {
   animId = requestAnimationFrame(loop);
+  dynRes(lastT ? t - lastT : 0);
   const rdt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0;
   lastT = t;
   if (ROOM.racing) {
@@ -3614,6 +3688,7 @@ function loop(t) {
   syncVisuals(rdt);
   updateCamera(rdt);
   renderFrame();
+  if (warmGrp && ++warmN >= 3) { scene.remove(warmGrp); warmGrp = null; }   // 셰이더 준비가 끝났으면 치움
   updateLabels();
   MINI.draw(rdt);
 }
