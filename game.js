@@ -3086,7 +3086,7 @@ function beginRace(r, sd) {
   frameAt(lead.d - 14, TF); camPos.copy(TF.p).y += 7;
   frameAt(lead.d + 5, TF); camLook.copy(TF.p);
   warmFx(); DYN.win.length = 0; DYN.pending = null; DYN.skip = 2;
-  state = 'countdown'; countT = 3.2;
+  state = 'countdown'; countT = 3.2; lastDraw = performance.now();
   updateHUD();
   cancelAnimationFrame(animId);
   animId = requestAnimationFrame(loop);
@@ -3648,6 +3648,7 @@ function updateHUD() {
   $('progress').style.width = clamp(lead / trackLen * 100, 0, 100) + '%';
 }
 
+let lastDraw = 0;                       // 마지막으로 화면을 그린 시각 (참가자 폰 멈춤 감시용)
 function loop(t) {
   animId = requestAnimationFrame(loop);
   dynRes(lastT ? t - lastT : 0);
@@ -3687,7 +3688,7 @@ function loop(t) {
   if (!scene) return;
   syncVisuals(rdt);
   updateCamera(rdt);
-  renderFrame();
+  renderFrame(); lastDraw = performance.now();
   if (warmGrp && ++warmN >= 3) { scene.remove(warmGrp); warmGrp = null; }   // 셰이더 준비가 끝났으면 치움
   updateLabels();
   MINI.draw(rdt);
@@ -3778,6 +3779,9 @@ const ROOM = (() => {
   const TOPIC = 'revolt-rr/v1/';
   let client = null, code = '', bi = 0, base = '', phase = 'idle', roster = [], slots = [], cur = null;
   let myId = '', offset = 0, bestRtt = Infinity, synced = false, pending = null, raceKey = 0, wasJoined = false, joinTries = 0, joinTimer = 0, editing = false;
+  let lastRank = null, dropN = 0;                                       // 방장: 방금 끝난 경기 순위(참가자 id) · 다음 경기에서 뺄 인원
+  let leftKey = 0, lastMine = null, lastSt = null, wantType = null, carTimer = 0;   // 참가자: 결과를 보고 먼저 나온 경기 · 마지막 상태 · 바꾸려는 차종
+  const LEAD = 4500;                                                    // 방장이 시작을 누른 뒤 출발까지 (ms)
   const R = { role: null, racing: false, startAt: 0, clock: 0, me: -1, now: () => Date.now() + offset };
   const rnd = (n, abc) => Array.from({ length: n }, () => abc[(Math.random() * abc.length) | 0]).join('');
   const loaded = {};
@@ -3864,17 +3868,37 @@ const ROOM = (() => {
     else return;
     publishState(); renderLobby();
   }
+  // 다음 경기에서 빠지는 사람(out)은 방에는 남아 있고 명단에서만 빠짐. 방장이 눌러서 되돌릴 수 있음
+  const active = () => roster.filter(p => !p.out);
+  function setOut(p, v) {
+    if ((p.out || 0) === v) return;
+    p.out = v;
+    if (fs) fs.F.updateDoc(playerRef(p.id), { out: v }).catch(() => {});  // 참가자 폰에도 알림 (방장이 새로고침해도 유지)
+  }
+  function applyDrop() {                                                 // 결과 창에서 정한 만큼 앞 순위를 다음 경기에서 뺌
+    if (!lastRank) return;
+    lastRank.slice(0, dropN).forEach((id, i) => { const p = roster.find(q => q.id === id); if (p) setOut(p, i + 1); });
+    lastRank = null;
+  }
+  function restoreAll() { for (const p of roster) setOut(p, 0); publishState(); renderLobby(); }
   function renderLobby() {
-    const n = roster.length, ul = $('lbList');
+    const n = active().length, nOut = roster.length - n, ul = $('lbList');
     $('lbCount').textContent = n; $('lbCount2').textContent = n;
+    $('lbOut2').textContent = nOut ? ' (제외 ' + nOut + '명)' : '';
+    $('lbRestore').hidden = !nOut; $('lbRestore').textContent = '제외 ' + nOut + '명 되돌리기';
     ul.innerHTML = '';
-    if (!n) { const li = document.createElement('li'); li.className = 'none'; li.textContent = 'QR 코드를 찍고 닉네임을 정하면 여기에 나타나요.'; ul.append(li); }
+    if (!roster.length) { const li = document.createElement('li'); li.className = 'none'; li.textContent = 'QR 코드를 찍고 닉네임을 정하면 여기에 나타나요.'; ul.append(li); }
     for (const p of roster) {
-      const sp = CAR.spec(p.k), li = document.createElement('li'), dot = document.createElement('i'), sm = document.createElement('small');
-      dot.style.background = sp.color; sm.textContent = sp.type;
-      li.append(dot, document.createTextNode(p.name), sm);
-      li.title = '눌러서 내보내기';
-      li.onclick = () => { if (confirm(p.name + ' 님을 내보낼까요?')) kick(p.id); };
+      const sp = CAR.spec(p.k), li = document.createElement('li'), dot = document.createElement('i'), nm = document.createElement('span'), sm = document.createElement('small');
+      dot.style.background = sp.color; nm.textContent = p.name; sm.textContent = p.out ? '제외' : sp.type;
+      li.append(dot, nm, sm);
+      if (p.out) {
+        li.className = 'out'; li.title = '눌러서 다음 경기에 다시 넣기';
+        li.onclick = () => { if (confirm(p.name + ' 님을 다음 경기에 다시 넣을까요?')) { setOut(p, 0); publishState(); renderLobby(); } };
+      } else {
+        li.title = '눌러서 내보내기';
+        li.onclick = () => { if (confirm(p.name + ' 님을 내보낼까요?')) kick(p.id); };
+      }
       ul.append(li);
     }
     const ok = n >= 2 && (fs ? !!code : client && client.connected);
@@ -3887,17 +3911,43 @@ const ROOM = (() => {
     { const k = roster[at].k; roster.splice(at, 1); freeSlot(k); } publishState(); renderLobby();
   }
   function start() {
-    if (roster.length < 2) return;
-    cur = { ids: roster.map(p => p.id), names: roster.map(p => p.name), cars: roster.map(p => p.k), winN: Math.min(3, roster.length - 1),
+    const A = active();
+    if (A.length < 2) return;
+    lastRank = null;
+    cur = { ids: A.map(p => p.id), names: A.map(p => p.name), cars: A.map(p => p.k), winN: Math.min(3, A.length - 1),
             map: 'city', tod: $('lbTod').value, len: $('lbLen').value, mode: $('lbMode').value, items: clamp(parseInt($('lbItems').value) || 0, 0, 60),
-            seed: (Math.random() * 0xFFFFFFFF) >>> 0, startAt: R.now() + 4500 };
+            seed: (Math.random() * 0xFFFFFFFF) >>> 0, startAt: R.now() + LEAD, lead: LEAD };
     phase = 'racing'; publishState(); startRace(cur);
   }
   function backToLobby() {
     if (R.role !== 'host') return;
+    applyDrop();
     R.racing = false; leaveRace();
     phase = 'lobby'; cur = null; publishState();
     showScreen('lobby'); renderLobby();
+  }
+  // 결과 창에서 바로 다음 경기: 앞 순위를 빼고 같은 설정으로 다시 출발
+  function nextRace() {
+    if (R.role !== 'host') return;
+    applyDrop();
+    if (active().length < 2) { backToLobby(); setStatus('달릴 사람이 2명 이상이어야 시작할 수 있어요.'); return; }
+    R.racing = false; leaveRace();
+    start();
+  }
+  // 결과 창(방장): 다음 경기에서 뺄 인원 고르기
+  function showDrop(ranking) {
+    const ids = ranking.map(r => cur.ids[runners.indexOf(r)]), names = ranking.map(r => r.name);
+    const max = Math.max(0, Math.min(ids.length, active().length - 2));  // 적어도 2명은 남게
+    lastRank = ids; dropN = clamp(dropN, 0, max);
+    $('dropRow').hidden = max < 1;
+    $('dropFrom').textContent = race.mode === 'last' ? '꼴찌' : '1등';
+    const inp = $('dropN'), show = () => {
+      $('dropNames').textContent = dropN ? '빠지는 사람: ' + names.slice(0, dropN).join(', ') : '아무도 빼지 않아요';
+    };
+    inp.max = max; inp.value = dropN;
+    inp.oninput = () => { dropN = clamp(parseInt(inp.value) || 0, 0, max); show(); };
+    inp.onchange = () => { inp.value = dropN; };
+    show();
   }
   function close() {
     if (fs) closeFS();
@@ -3985,7 +4035,7 @@ const ROOM = (() => {
           // 이미 정해 준 차 번호 · 닉네임은 그대로 (새로고침 복원). 단, 고른 차종과 다르면 새로 정함
           const had = Number.isInteger(d.k) && d.k >= 0 && (!okType(d.type) || d.k % NT() === d.type);
           if (had) { const i2 = slots.indexOf(d.k); if (i2 >= 0) slots.splice(i2, 1); }
-          p = { id, name: uniqueName(cleanName(d.nm) || name, id), k: had ? d.k : takeSlot(d.type) }; roster.push(p);
+          p = { id, name: uniqueName(cleanName(d.nm) || name, id), k: had ? d.k : takeSlot(d.type), out: d.out > 0 ? d.out : 0 }; roster.push(p);
         }
         else { if (cleanName(d.name) !== p.asked) p.name = uniqueName(name, id); setCar(p, d.type); }
         p.asked = name;
@@ -4016,7 +4066,7 @@ const ROOM = (() => {
     const joined = mineDoc && mineDoc.k !== undefined;
     const inRace = lastRoom.phase === 'racing' && lastRoom.race && lastRoom.race.ids.includes(myId);
     if ((joined || inRace) && !synced) return;                           // 입장한 사람은 시계를 맞춘 뒤에 (경기 시작 시각이 걸려 있음)
-    const mine = joined ? [{ id: myId, name: mineDoc.nm || mineDoc.name, k: mineDoc.k }] : [];
+    const mine = joined ? [{ id: myId, name: mineDoc.nm || mineDoc.name, k: mineDoc.k, out: mineDoc.out || 0 }] : [];
     applyState({ phase: lastRoom.phase, roster: mine, n: null, race: lastRoom.race });
   }
   // 읽기·쓰기를 아끼기 위해: 입장 전에는 서버에 아무것도 쓰지 않고, 시계는 입장할 때 쓰는 문서로 맞춤.
@@ -4046,6 +4096,9 @@ const ROOM = (() => {
 
   /* ---------- 공통: 경기 시작 ---------- */
   function startRace(rc) {
+    // 방장은 시작을 누른 시각 + lead 를 출발 시각으로 보냄. 그러니 이 소식을 받은 지금은 (출발 - lead) 보다 앞일 수 없음.
+    // 내 시계가 그보다 앞을 가리키면 시계 맞춤이 어긋난 것(느린 통신에서 입장한 경우) → 그만큼 당겨서 카운트다운이 길게 멈춰 있지 않게
+    if (R.role === 'player') { const late = rc.startAt - (rc.lead || LEAD) - R.now(); if (late > 0) offset += late; }
     R.racing = true; R.startAt = rc.startAt; R.clock = 0;
     R.me = R.role === 'player' ? rc.ids.indexOf(myId) : -1;
     beginRace({ names: rc.names, cars: rc.cars, winN: rc.winN, mode: rc.mode, items: rc.items, map: rc.map, len: rc.len, tod: rc.tod }, rc.seed);
@@ -4062,11 +4115,16 @@ const ROOM = (() => {
   // 결과 창: 일반 모드는 그대로, 방장은 '대기실로'만, 참가자는 내 순위 안내
   function onResult(ranking) {
     const btns = document.querySelector('#result .btns'), note = $('roomNote');
-    btns.hidden = R.role === 'player';
-    $('btnReplay').hidden = $('btnAgain').hidden = R.role === 'host';
+    btns.hidden = false;
+    $('btnReplay').hidden = $('btnAgain').hidden = !!R.role;
+    $('btnBack').hidden = R.role === 'player';
+    $('btnNext').hidden = R.role !== 'host';                             // 방장: 대기실로 / 다음 경기 시작
+    $('btnCar').hidden = R.role !== 'player';                            // 참가자: 다음 경기에 탈 차 바꾸기
     $('btnBack').textContent = R.role === 'host' ? '대기실로' : '홈으로';
-    btns.style.gridTemplateColumns = R.role === 'host' ? '1fr' : '';
+    btns.style.gridTemplateColumns = R.role === 'host' ? '1fr 1fr' : R.role === 'player' ? '1fr' : '';
     note.textContent = '';
+    $('dropRow').hidden = true;
+    if (R.role === 'host' && cur) showDrop(ranking);
     if (R.role === 'player') {
       const at = R.me >= 0 ? ranking.indexOf(runners[R.me]) : -1;
       note.textContent = (at >= 0 ? (race.mode === 'last' ? '나는 뒤에서 ' + (at + 1) + '번째' : '내 순위 ' + (at + 1) + '위 / ' + runners.length + '명') + ' · ' : '')
@@ -4074,6 +4132,17 @@ const ROOM = (() => {
     }
   }
 
+  // 참가자 폰 안전장치: 경기 중인데 화면이 4초 넘게 안 그려지거나(오류 · 그리기 멈춤) 그래픽 연결이 끊기면(폰 메모리 부족 등)
+  // 같은 경기를 다시 만들어 지금 시각까지 따라잡음. 결과는 시드로 정해져 있어 다시 만들어도 같음. 경기당 두 번까지만.
+  let lastRace = null, rescued = 0;
+  function watchRace() {
+    if (R.role !== 'player' || !R.racing || !lastRace || document.hidden || rescued >= 2) return;
+    let lost = false; try { lost = !!renderer && renderer.getContext().isContextLost(); } catch (e) {}
+    if (!lost && performance.now() - lastDraw < 4000) return;
+    rescued++;
+    if (lost) { try { renderer.dispose(); } catch (e) {} renderer.domElement.remove(); renderer = null; composer = null; }
+    startRace(lastRace);
+  }
   /* ---------- 참가자 ---------- */
   const iconCache = {};
   let iconR = null;                                                     // 차 그림용 렌더러 하나를 계속 씀
@@ -4121,19 +4190,50 @@ const ROOM = (() => {
   function showWait(mine, st, msg) {
     showScreen('wait');
     $('myNick').textContent = mine.name;
-    $('myCarName').textContent = CAR.spec(mine.k).type;
-    const url = carIconURL(mine.k); if ($('myCarImg').dataset.k !== String(mine.k)) { $('myCarImg').src = url; $('myCarImg').dataset.k = mine.k; }
-    $('waitInfo').textContent = (st.n === null ? '' : '참가자 ' + (st.n ?? st.roster.length) + '명 · ') + '방장이 시작하면 내 차 시점으로 경기가 시작돼요';
-    $('waitMsg').textContent = msg || '';
+    if (wantType !== null && mine.k % CAR.TYPES.length === wantType) wantType = null;   // 방장이 바꿔 줌
+    if (wantType === null) {                                             // 바꾸는 중이면 고른 차를 그대로 보여 줌
+      $('myCarName').textContent = CAR.spec(mine.k).type;
+      if ($('myCarImg').dataset.k !== String(mine.k)) { $('myCarImg').src = carIconURL(mine.k); $('myCarImg').dataset.k = mine.k; }
+    }
+    $('waitInfo').textContent = mine.out ? '다음 경기에는 나가지 않아요'
+      : (st.n === null ? '' : '참가자 ' + (st.n ?? st.roster.length) + '명 · ') + '방장이 시작하면 내 차 시점으로 경기가 시작돼요';
+    $('waitMsg').textContent = msg || (mine.out ? '지난 경기 결과로 다음 경기는 쉬어요. 방장이 다시 넣어 줄 수 있어요.' : '');
+  }
+  // 대기 화면에서 차 바꾸기: 화살표 · 좌우로 넘기기. 고른 차종을 방장에게 알리면 방장이 색을 정해 돌려줌
+  function changeCar(d) {
+    if (!lastMine) return;
+    const n = CAR.TYPES.length, from = wantType !== null ? wantType : lastMine.k % n;
+    wantType = myType = ((from + d) % n + n) % n;
+    try { localStorage.setItem('rv-type', myType); } catch (e) {}
+    $('myCarImg').src = carIconURL(myType); $('myCarImg').dataset.k = 'pick';
+    $('myCarName').textContent = CAR.TYPES[myType].name;
+    clearTimeout(carTimer);
+    carTimer = setTimeout(() => {                                        // 연달아 넘길 때는 마지막 것만 보냄
+      if (wantType === null) return;
+      if (fs) fs.F.setDoc(playerRef(myId), { type: wantType }, { merge: true }).catch(() => { $('waitMsg').textContent = '차를 바꾸지 못했어요. 다시 눌러 주세요.'; });
+      else send('join', { id: myId, name: lastMine.name, type: wantType });
+    }, 500);
+  }
+  // 결과를 본 뒤 방장을 기다리는 동안 먼저 대기 화면으로 나와 차를 바꿈
+  function pickCar() {
+    if (R.role !== 'player' || !lastMine) return;
+    leftKey = raceKey; R.racing = false; leaveRace();
+    showWait(lastMine, lastSt || { n: null, roster: [lastMine] }, '방장이 다음 경기를 준비하고 있어요.');
   }
   function applyState(st) {
     const mine = st.roster.find(p => p.id === myId);
-    if (mine) { wasJoined = true; clearTimeout(joinTimer); joinTries = 0; }
+    if (mine) { wasJoined = true; clearTimeout(joinTimer); joinTries = 0; lastMine = mine; }
+    lastSt = st;
     if (st.phase === 'racing' && st.race) {
       if (st.race.ids.includes(myId)) {
-        if (raceKey !== st.race.startAt) { raceKey = st.race.startAt; startRace(st.race); }
-      } else if (mine) showWait(mine, st, '지금은 경기가 진행 중이에요. 다음 경기부터 함께 달려요.');
-      else showJoin('지금은 경기가 진행 중이에요. 닉네임을 정해 두면 다음 경기부터 달려요.');
+        if (raceKey !== st.race.startAt) { raceKey = st.race.startAt; leftKey = 0; lastRace = st.race; rescued = 0; startRace(st.race); }
+        else if (leftKey === raceKey && mine && !editing) showWait(mine, st, '방장이 다음 경기를 준비하고 있어요.');   // 결과를 보고 먼저 나와 있음
+      } else {
+        if (R.racing || !$('race').hidden) { R.racing = false; leaveRace(); }   // 지난 경기 결과 화면에 있었으면 닫음 (바로 다음 경기에서 빠진 경우)
+        raceKey = 0;
+        if (mine) { if (!editing) showWait(mine, st, mine.out ? '지난 경기 결과로 이번 경기는 쉬어요.' : '지금은 경기가 진행 중이에요. 다음 경기부터 함께 달려요.'); }
+        else showJoin('지금은 경기가 진행 중이에요. 닉네임을 정해 두면 다음 경기부터 달려요.');
+      }
       return;
     }
     if (R.racing || !$('race').hidden) { R.racing = false; leaveRace(); }
@@ -4191,7 +4291,12 @@ const ROOM = (() => {
     if (!/^[a-z0-9]{12}$/.test(myId)) { myId = rnd(12, 'abcdefghijklmnopqrstuvwxyz0123456789'); try { sessionStorage.setItem('rv-id-' + code, myId); } catch (e) {} }
     try { $('nick').value = localStorage.getItem('rv-nick') || ''; } catch (e) {}
     $('joinForm').onsubmit = submitJoin; initPick();
+    setInterval(watchRace, 1500);
     $('reNick').onclick = () => { editing = true; showJoin(''); $('nick').focus(); };
+    $('myPrev').onclick = () => changeCar(-1); $('myNext').onclick = () => changeCar(1);
+    { let x0 = null; const box = $('myPick');
+      box.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; }, { passive: true });
+      box.addEventListener('touchend', e => { if (x0 === null) return; const dx = e.changedTouches[0].clientX - x0; x0 = null; if (Math.abs(dx) > 30) changeCar(dx < 0 ? 1 : -1); }, { passive: true }); }
     showJoin('방에 연결하는 중…'); $('joinBtn').disabled = true;
     if (fbConfig()) return bootPlayerFS();
     try { await loadScript(LIBS.mqtt); } catch (e) { joinMsg('필요한 파일을 불러오지 못했어요. 새로고침해 주세요.'); return; }
@@ -4213,8 +4318,9 @@ const ROOM = (() => {
     if (saved && fbConfig() && /^[A-Z0-9]{6}$/.test(saved.code || '') && Date.now() - saved.t < 12 * 3600e3) { resetHost('방을 다시 여는 중…'); createFS(saved.code); }
   }
   $('lbStart').onclick = start;
+  $('lbRestore').onclick = restoreAll; $('btnNext').onclick = nextRace; $('btnCar').onclick = pickCar;
   $('lbClose').onclick = () => { if (!roster.length || confirm('홈으로 가면 방이 닫혀요. 참가자 ' + roster.length + '명이 방에서 나가게 돼요. 계속할까요?')) close(); };
-  return Object.assign(R, { create, boot, backToLobby, onResult, close, carIcon: carIconURL, get mode() { return fbConfig() ? 'firestore' : 'relay'; }, syncInfo: () => ({ offset, rtt: bestRtt, synced }) });
+  return Object.assign(R, { create, boot, backToLobby, onResult, close, carIcon: carIconURL, dbg: () => ({ offset, roster, lastMine, wantType, leftKey, raceKey, dropN }), get mode() { return fbConfig() ? 'firestore' : 'relay'; }, syncInfo: () => ({ offset, rtt: bestRtt, synced }) });
 })();
 
 /* =========================================================

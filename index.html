@@ -113,6 +113,8 @@
   #lbList li i { width:1.05em; height:1.05em; border-radius:50%; border:2px solid rgba(255,255,255,.75); flex:none; }
   #lbList li small { color:#aeb2ba; font-weight:500; }
   #lbList .none { color:#9da1a9; font-weight:500; background:none; cursor:default; padding:0; }
+  #lbList li.out { opacity:.55; } #lbList li.out span { text-decoration:line-through; } #lbList li.out:hover { background:rgba(64,192,87,.3); opacity:1; }
+  #lbRestore { margin-left:auto; margin-right:.7em; font-size:.85em; padding:.3em .7em; }
   .lb-sum { margin:0; font-size:1em; color:#c9ccd2; }
   /* 참가자 (폰) */
   body.player #app { width:100vw; height:100vh; height:100dvh; font-size:clamp(13px, 4.1vmin, 22px); }
@@ -136,6 +138,7 @@
   .mycar { width:min(22em, 100%); display:flex; flex-direction:column; align-items:center; gap:.3em; }
   .mycar img { width:74%; aspect-ratio:1.5; object-fit:contain; filter:drop-shadow(0 .6em 1em rgba(0,0,0,.45)); }
   .mycar b { font-size:1.5em; } .mycar small { color:#aeb2ba; font-size:.9em; }
+  .my-pick { width:100%; } .mycar .my-pick img { flex:1; min-width:0; width:auto; pointer-events:none; }
   /* 참가자 경기 화면: 순위판 대신 내 순위만 */
   #myRank { top:.8em; left:.8em; font-size:1.05em; font-weight:800; padding:.5em .85em; }
   #myRank b { color:#ffd43b; font-size:1.25em; }
@@ -268,9 +271,15 @@
   #ctrls button { border-radius:.7em; background:rgba(255,255,255,.1); font-weight:700; font-size:1em; }
   #ctrls .pxi { display:none; }
   #count { text-shadow:0 .05em .4em rgba(0,0,0,.6); }
-  #result { background:rgba(8,9,11,.6); backdrop-filter:blur(4px); }
+  #result { background:rgba(8,9,11,.6); backdrop-filter:blur(4px); z-index:5; }   /* 내 차 이름표(z-index 2)가 결과 창 위로 올라오지 않게 */
   #result .card { background:#1d1f22; color:#f1f2f4; border:1px solid rgba(255,255,255,.12); box-shadow:0 1.2em 3.5em rgba(0,0,0,.55); }
   .more, #roomNote { color:#d9dbe0; }
+  #dropRow { margin:.9em 0 0; padding:.7em .8em .6em; border-radius:.7em; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.12); }
+  #dropRow .ctl { display:flex; align-items:center; justify-content:center; gap:.5em; font-weight:700; font-size:1em; }
+  #dropRow label { display:block; margin:0; font-size:1em; color:inherit; }
+  #dropRow input { width:4em; text-align:center; padding:.3em .2em; border-radius:.5em; border:1px solid rgba(255,255,255,.25); background:rgba(0,0,0,.35); color:#fff; font:inherit; }
+  #dropNames { margin:.45em 0 0; font-size:.92em; font-weight:700; color:#ffd43b; word-break:keep-all; overflow-wrap:anywhere; }
+  .btns button[hidden] { display:none; }
   .btns button { background:rgba(255,255,255,.08); border-color:rgba(255,255,255,.16); color:#fff; font-weight:700; }
   .btns button:hover { background:rgba(255,255,255,.14); }
   .guide { background:rgba(8,9,11,.62); backdrop-filter:blur(3px); }
@@ -317,14 +326,14 @@
           <div class="lb-url" id="lbUrl"></div>
         </div>
         <div class="lb-roster">
-          <div class="head"><b>참가자 <span id="lbCount">0</span>명</b><small>닉네임을 누르면 내보내요</small></div>
+          <div class="head"><b>참가자 <span id="lbCount">0</span>명</b><button class="dk-btn" type="button" id="lbRestore" hidden></button><small>닉네임을 누르면 내보내요</small></div>
           <ul id="lbList"></ul>
         </div>
       </div>
       <div id="lbStatus"></div>
     </div>
     <div class="step" data-step="2" hidden>
-      <p class="lb-sum">참가자 <b id="lbCount2">0</b>명이 들어와 있어요. 설정하는 동안에도 계속 입장할 수 있어요.</p>
+      <p class="lb-sum">참가자 <b id="lbCount2">0</b>명이 달려요<span id="lbOut2"></span>. 설정하는 동안에도 계속 입장할 수 있어요.</p>
       <div class="row">
         <div class="field"><label for="lbLen">거리</label><select id="lbLen"><option value="short">단거리</option><option value="normal">보통</option><option value="long">장거리</option></select></div>
         <div class="field"><label for="lbMode">순위 방식</label><select id="lbMode"><option value="first">1등부터</option><option value="last">꼴찌부터</option></select></div>
@@ -363,13 +372,18 @@
   <img class="logo" src="assets/revolt-logo.png" alt="REVOLT RANDOM RACE">
   <div class="mycar">
     <small>내 차</small>
-    <img id="myCarImg" alt="">
+    <div class="pick my-pick" id="myPick">
+      <button type="button" id="myPrev" class="pick-arrow" aria-label="이전 차">‹</button>
+      <img id="myCarImg" alt="">
+      <button type="button" id="myNext" class="pick-arrow" aria-label="다음 차">›</button>
+    </div>
     <b id="myNick"></b>
     <small id="myCarName"></small>
+    <small>화살표를 누르거나 좌우로 넘기면 차를 바꿀 수 있어요</small>
   </div>
   <p id="waitInfo"></p>
   <div id="waitMsg"></div>
-  <button class="dk-btn" type="button" id="reNick">닉네임 · 차 바꾸기</button>
+  <button class="dk-btn" type="button" id="reNick">닉네임 바꾸기</button>
 </div>
 
 <div id="setup" class="screen modal" hidden>
@@ -435,10 +449,16 @@
     <div id="podium" class="podium"></div>
     <p class="more" id="moreWinners"></p>
     <p id="roomNote"></p>
+    <div id="dropRow" hidden>
+      <div class="ctl"><label for="dropN">다음 경기에서 <span id="dropFrom">1등</span>부터</label><input id="dropN" type="number" min="0" value="0" inputmode="numeric"><span>명 빼기</span></div>
+      <p id="dropNames"></p>
+    </div>
     <div class="btns" style="margin-top:1em">
       <button id="btnBack">홈으로</button>
       <button id="btnReplay">재경기</button>
       <button id="btnAgain" class="primary">새경기</button>
+      <button id="btnNext" class="primary" hidden>다음 경기 시작</button>
+      <button id="btnCar" hidden>차 바꾸기</button>
     </div>
   </div>
 </div>
